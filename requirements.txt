@@ -1,0 +1,4 @@
+# 執行專案前先執行pip install -r requirements.txt
+numpy>=1.21.0
+torch>=1.10.0
+tqdm>=4.60.0
