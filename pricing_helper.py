@@ -44,5 +44,5 @@ def recommend_pricing(policy_net, action_space, device,
 
 # 3️⃣ 測試使用
 recommend_pricing(policy_net, action_space, device,
-                  beta1=0.5, beta2=0.9, c1=1.5, c2=3,
-                  alpha=0.01, t=1.0, k=0.2)
+                  beta1=0.4, beta2=0.3, c1=1, c2=2,
+                  alpha=0.02, t=0.2, k=0.2)
