@@ -21,7 +21,7 @@ k = 0.2
 t = 0.2
 
 # 初始化迴圈訓練參數
-n_episodes = 3000         # 總訓練回合數
+n_episodes = 1000         # 總訓練回合數
 batch_size = 64             # 每次訓練的樣本數
 gamma = 0.99                # 折扣因子
 epsilon = 1.0
@@ -161,129 +161,128 @@ memory = ReplayBuffer(buffer_size)
 
 """## 主訓練迴圈"""
 
-for episode in trange(1, n_episodes + 1, desc="訓練中...", leave=True):
+num_trials = 5       # 重複實驗次數
+n_episodes = 1000     # 每次訓練回合數
 
-    # 初始化F, f
-    F = F_init
-    f = f_init
+all_dqn_rewards = []  # 存每次實驗的 DQN reward
+all_best_rewards = [] # 存窮舉最佳 reward
 
-    # 初始狀態
-    state = [beta1, beta2, c1, c2, alpha, t, k, F, f]
-    state_np = np.array(state, dtype = np.float32)
+for trial in range(num_trials):
+    print(f"\n==============================")
+    print(f"🚀 開始第 {trial+1}/{num_trials} 次實驗")
+    print(f"==============================")
 
-    for t in range(n_steps):
-      # epsilon greedy choose action
-      if random.random() < epsilon :
-        action_index = random.randrange(num_actions)
-      else :
-        with torch.no_grad():
-          state_tensor = torch.from_numpy(state_np).unsqueeze(0).float().to(device)
-          action_index = policy_net(state_tensor).argmax().item()
+    # 重新初始化網路 & optimizer
+    policy_net = DQNNet(input_dim, num_actions).to(device)
+    target_net = DQNNet(input_dim, num_actions).to(device)
+    target_net.load_state_dict(policy_net.state_dict())
+    target_net.eval()
+    optimizer = torch.optim.Adam(policy_net.parameters(), lr=learning_rate)
+    memory = ReplayBuffer(buffer_size)
 
-      # 根據動作計算下一個 state（即：state + delta）
-      delta = np.array(action_space[action_index], dtype=np.float32)
-      next_state = np.clip(state_np + delta, state_min, state_max)
+    epsilon = 1.0
 
+    # -----------------------------
+    # 主訓練迴圈
+    # -----------------------------
+    for episode in trange(1, n_episodes + 1, desc=f"第 {trial+1} 次實驗訓練中...", leave=False):
 
-      # 計算reward, 從next state 拆出所有變數
-      "tem_beta1, tem_beta2, tem_c1, tem_c2, tem_alpha, tem_t, tem_k =zip(*next_state)" # 錯誤,因為 next_state 是一個一維的 numpy.ndarray，而不是一個「可被 zip(*) 拆解的 list of tuple」。
-      new_beta1, new_beta2, new_c1, new_c2, new_alpha, new_t, new_k, new_F, new_f = next_state
-      reward = get_reward(new_F, new_f, new_beta1, new_beta2, new_c1, new_c2, new_alpha, new_t, new_k)
+        # 初始化F, f
+        F = F_init
+        f = f_init
 
-      # 儲存經驗到 Replay Buffer
-      done = True if t == n_steps - 1 else False
-      memory.push(state, action_index, reward, next_state, done)
+        # 初始狀態
+        state = [beta1, beta2, c1, c2, alpha, t, k, F, f]
+        state_np = np.array(state, dtype=np.float32)
 
-      # 更新狀態
-      state_np = next_state.copy()
+        for t in range(n_steps):
+            # epsilon greedy choose action
+            if random.random() < epsilon:
+                action_index = random.randrange(num_actions)
+            else:
+                with torch.no_grad():
+                    state_tensor = torch.from_numpy(state_np).unsqueeze(0).float().to(device)
+                    action_index = policy_net(state_tensor).argmax().item()
 
-      # 訓練
-      if len(memory) >= batch_size:
-          batch_states, batch_actions, batch_rewards, batch_next_states,batch_dones = memory.sample(batch_size)
-          states_tensor = torch.from_numpy(batch_states).to(device).float()
-          action_tensors = torch.tensor(batch_actions, dtype=torch.int64).unsqueeze(1).to(device)
-          rewards_tensor = torch.tensor(batch_rewards, dtype=torch.float32).unsqueeze(1).to(device)
-          next_states_tensor = torch.from_numpy(batch_next_states).to(device).float()
-          dones_tensor = torch.tensor(batch_dones, dtype=torch.float32).unsqueeze(1).to(device) # 如果這個 next_state 是 episode 結束的狀態（done = 1），那我們就不再考慮下一步的 Q 值（即 γ × Q_next = 0）
+            # 根據動作計算下一個 state
+            delta = np.array(action_space[action_index], dtype=np.float32)
+            next_state = np.clip(state_np + delta, state_min, state_max)
 
-          # 計算 Q_pred, policy net = main net, 將目前狀態帶入計算predict q value
-          q_pred = policy_net(states_tensor).gather(1, action_tensors)
+            # 計算 reward
+            new_beta1, new_beta2, new_c1, new_c2, new_alpha, new_t, new_k, new_F, new_f = next_state
+            reward = get_reward(new_F, new_f, new_beta1, new_beta2, new_c1, new_c2, new_alpha, new_t, new_k)
 
-          # 計算 Q_target
-          with torch.no_grad():
-                # q_next其實就是s'帶入 target network所選的最大q值
-                q_next = target_net(next_states_tensor).max(1)[0].unsqueeze(1)
-                q_target = rewards_tensor + gamma * q_next * (1 - dones_tensor)
-          loss = nn.MSELoss()(q_pred, q_target)
-          optimizer.zero_grad()
-          loss.backward()
-          optimizer.step()
+            # 儲存經驗到 Replay Buffer
+            done = (t == n_steps - 1)
+            memory.push(state_np, action_index, reward, next_state, done)
 
-    # 更新 target network
-    if episode % target_update_freq == 0:
-        target_net.load_state_dict(policy_net.state_dict())
+            # 更新狀態
+            state_np = next_state.copy()
 
-    # epsilon 衰減
-    epsilon = max(0.05, epsilon * 0.995)
+            # 訓練
+            if len(memory) >= batch_size:
+                batch_states, batch_actions, batch_rewards, batch_next_states, batch_dones = memory.sample(batch_size)
+                states_tensor = torch.from_numpy(batch_states).to(device).float()
+                action_tensors = torch.tensor(batch_actions, dtype=torch.int64).unsqueeze(1).to(device)
+                rewards_tensor = torch.tensor(batch_rewards, dtype=torch.float32).unsqueeze(1).to(device)
+                next_states_tensor = torch.from_numpy(batch_next_states).to(device).float()
+                dones_tensor = torch.tensor(batch_dones, dtype=torch.float32).unsqueeze(1).to(device)
 
-"""## 輸出結果"""
+                q_pred = policy_net(states_tensor).gather(1, action_tensors)
+                with torch.no_grad():
+                    q_next = target_net(next_states_tensor).max(1)[0].unsqueeze(1)
+                    q_target = rewards_tensor + gamma * q_next * (1 - dones_tensor)
 
-# =============================
-# 🧠 1. 模型訓練完成後：DQN 推論
-# =============================
-print("✅ 訓練完成！正在尋找 DQN 最佳解...")
+                loss = nn.MSELoss()(q_pred, q_target)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
 
-with torch.no_grad():
-    # 用訓練用的初始狀態進行推論
-    fixed_state = np.array([beta1, beta2, c1, c2, alpha, t, k, F_init, f_init], dtype=np.float32)
-    state_tensor = torch.from_numpy(fixed_state).unsqueeze(0).float().to(device)
+        # 更新 target network
+        if episode % target_update_freq == 0:
+            target_net.load_state_dict(policy_net.state_dict())
 
-    best_action_index = policy_net(state_tensor).argmax().item()
-    delta = np.array(action_space[best_action_index], dtype=np.float32)
-    next_state = np.clip(fixed_state + delta, state_min, state_max)
+        # epsilon 衰減
+        epsilon = max(0.05, epsilon * 0.995)
 
-    # 拆解 next_state 為完整輸入
-    b1, b2, c1_, c2_, a_, t_, k_, F_, f_ = next_state
-    best_q = policy_net(state_tensor)[0][best_action_index].item()
-    best_reward = get_reward(F_, f_, b1, b2, c1_, c2_, a_, t_, k_)
+    # -----------------------------
+    # 訓練完成後 → 評估
+    # -----------------------------
+    with torch.no_grad():
+        fixed_state = np.array([beta1, beta2, c1, c2, alpha, t, k, F_init, f_init], dtype=np.float32)
+        state_tensor = torch.from_numpy(fixed_state).unsqueeze(0).float().to(device)
+        best_action_index = policy_net(state_tensor).argmax().item()
+        delta = np.array(action_space[best_action_index], dtype=np.float32)
+        next_state = np.clip(fixed_state + delta, state_min, state_max)
 
-param_names = ["β1", "β2", "c1", "c2", "α", "t", "k", "F", "f"]
-print("\n🤖 DQN 學到的最佳參數組合（next_state）：")
-for name, value in zip(param_names, next_state):
-    print(f"{name} = {value:.4f}")
-print(f"Q-value = {best_q:.4f}")
-print(f"Reward  = {best_reward:.4f}")
+        b1, b2, c1_, c2_, a_, t_, k_, F_, f_ = next_state
+        dqn_reward = get_reward(F_, f_, b1, b2, c1_, c2_, a_, t_, k_)
 
+    # 找窮舉最佳解
+    best_reward = -float("inf")
+    for delta in action_space:
+        delta = np.array(delta, dtype=np.float32)
+        next_state = np.clip(fixed_state + delta, state_min, state_max)
+        b1, b2, c1_, c2_, a_, t_, k_, F_, f_ = next_state
+        reward = get_reward(F_, f_, b1, b2, c1_, c2_, a_, t_, k_)
+        best_reward = max(best_reward, reward)
 
-# =============================
-# 🧮 2. 窮舉全域最佳解
-# =============================
-print("\n🧮 正在窮舉所有 action 組合...")
+    all_dqn_rewards.append(dqn_reward)
+    all_best_rewards.append(best_reward)
 
-best_reward = -float("inf")
-best_action = None
-best_next_state = None
+    print(f"第 {trial+1} 次實驗結果：DQN Reward = {dqn_reward:.4f} | 窮舉最佳 Reward = {best_reward:.4f}")
 
-param_names = ["β1", "β2", "c1", "c2", "α", "t", "k", "F", "f"]
-fixed_state = np.array([beta1, beta2, c1, c2, alpha, t, k, F_init, f_init], dtype=np.float32)
+# -----------------------------
+# 最終平均結果
+# -----------------------------
+avg_dqn_reward = np.mean(all_dqn_rewards)
+avg_best_reward = np.mean(all_best_rewards)
+percentage = (avg_dqn_reward / avg_best_reward) * 100
 
-for delta in action_space:
-    delta = np.array(delta, dtype=np.float32)
-    next_state = np.clip(fixed_state + delta, state_min, state_max)
-    b1, b2, c1_, c2_, a_, t_, k_, F_, f_ = next_state
-    reward = get_reward(F_, f_, b1, b2, c1_, c2_, a_, t_, k_)
+print("\n===============================")
+print(f"10 次實驗平均 DQN Reward = {avg_dqn_reward:.4f}")
+print(f"10 次實驗平均最佳 Reward = {avg_best_reward:.4f}")
+print(f"📈 DQN Reward 平均佔最佳解的 {percentage:.2f}%")
+print("===============================")
 
-    if reward > best_reward:
-        best_reward = reward
-        best_action = delta
-        best_next_state = next_state
-
-# ✅ 只保留最好的參數組合並印出
-print("\n🎯 窮舉找出的最大 reward 組合（完整參數）：")
-for name, value in zip(param_names, best_next_state):
-    print(f"{name} = {value:.4f}")
-print(f"Reward  = {best_reward:.4f}")
-
-# 儲存模型
-torch.save(policy_net.state_dict(), "policy_net.pth")
 
